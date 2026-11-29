@@ -1,0 +1,21 @@
+name: ci
+on: [push, pull_request]
+jobs:
+  gno-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install gno v1.8.0-rc.1 (the version onyx-1 runs)
+        run: |
+          curl -sSL -o /usr/local/bin/gno https://github.com/gnolang/gno/releases/download/v1.8.0-rc.1/gno_linux_amd64
+          chmod +x /usr/local/bin/gno
+          git clone -q --depth 1 --branch v1.8.0-rc.1 https://github.com/gnolang/gno.git /tmp/gno
+      - name: Test keelrate package and keel realm
+        run: cd gno && GNOROOT=/tmp/gno gno test -v ./p/keelrate/ ./r/keel/v1/
+  frontend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: cd frontend && npm ci --ignore-scripts && npm run build

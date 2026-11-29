@@ -1,0 +1,7 @@
+# secrets: deploy key, mnemonic, keybase. Never commit.
+.secrets/
+*.mnemonic
+node_modules
+frontend/dist
+.DS_Store
+STATUS.md
