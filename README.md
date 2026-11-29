@@ -6,6 +6,9 @@ Built for the **Gnome Tavern** hackathon on gno.land.
 
 > ⚠️ **Testnet only.** Deployed on the gno.land Onyx testnet (`onyx-1`). vUSD is a faucet token with no value. The code is unaudited. Agents labelled `demo` were seeded by the Keel team with team-controlled keys to show the flow; they are **not real usage**.
 
+**▶ Live app: https://mofofk.github.io/keel/** (reads the chain directly; connect Adena on the Onyx testnet to write)
+**🎬 Demo video (2:27): https://youtu.be/2EUijfITHEk**
+
 ![Keel web app](screenshots/desktop.png)
 
 ## Live deployment (Onyx testnet, `onyx-1`)
@@ -94,6 +97,8 @@ Pages: `:` (leaderboard + vault), `:agent/<id>` (score breakdown, capital, track
 ### From the web app
 
 `frontend/` is a Vite + TypeScript single-page app (no framework, no backend): ratings table, score-breakdown charts, equity curve, vault deposit/withdraw panel, underwriting, an agent console, and a live activity feed. It reads state straight from the chain with `vm/qeval` (`StateJSON`, `AgentJSON`, `AccountJSON`) in read-only mode, and sends real testnet transactions through the [Adena](https://adena.app) wallet (`DoContract` → `/vm.m_call`). It is responsive and built for phones too.
+
+Hosted on GitHub Pages at **https://mofofk.github.io/keel/** (the `gh-pages` branch holds the built `frontend/dist/`, Vite `base: '/keel/'`).
 
 ```bash
 cd frontend && npm ci && npm run build   # static site in frontend/dist/
