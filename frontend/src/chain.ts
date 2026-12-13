@@ -1,12 +1,14 @@
 // Chain access: read state over the gno.land JSON-RPC (vm/qeval) and send
 // transactions through the Adena wallet. No backend, no indexer.
 
-export const CHAIN_ID = "onyx-1";
-export const CHAIN_NAME = "Gno.land Onyx testnet";
-export const RPC = "https://rpc.onyx.testnets.gno.land:443";
+// Each static entry selects its network before any RPC request or wallet access.
+export const MAINNET = document.documentElement.dataset.network === "mainnet";
+export const CHAIN_ID = MAINNET ? "gnoland-1" : "onyx-1";
+export const CHAIN_NAME = MAINNET ? "Gno.land mainnet" : "Gno.land Onyx testnet";
+export const RPC = MAINNET ? "https://rpc.gno.land:443" : "https://rpc.onyx.testnets.gno.land:443";
 export const REALM = "gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1";
 export const PKG = "gno.land/p/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keelrate";
-export const GNOWEB = "https://onyx.testnets.gno.land";
+export const GNOWEB = MAINNET ? "https://gno.land" : "https://onyx.testnets.gno.land";
 export const REALM_WEB = GNOWEB + REALM.replace("gno.land", "");
 export const PKG_WEB = GNOWEB + PKG.replace("gno.land", "");
 export const GNOSCAN_REALM = `https://gnoscan.io/realms/details?path=${REALM}&chainId=${CHAIN_ID}`;
@@ -49,6 +51,7 @@ let rpcId = 1;
 async function abciQuery(path: string, data: string): Promise<string> {
   const res = await fetch(RPC, {
     method: "POST",
+    signal: AbortSignal.timeout(8_000),
     headers: { "Content-Type": "text/plain" }, // simple request: no CORS preflight
     body: JSON.stringify({ jsonrpc: "2.0", id: rpcId++, method: "abci_query", params: { path, data: b64(data) } }),
   });
@@ -70,11 +73,42 @@ function unwrapString(out: string): string {
 
 async function qeval(expr: string): Promise<string> { return unwrapString(await abciQuery("vm/qeval", `${REALM}.${expr}`)); }
 
-export async function fetchState(): Promise<State> { return JSON.parse(await qeval("StateJSON()")); }
-export async function fetchAgent(id: number): Promise<Agent | null> { return JSON.parse(await qeval(`AgentJSON(${id | 0})`)); }
+export async function fetchState(): Promise<State> {
+  const state = JSON.parse(await qeval("StateJSON()"));
+  if (!validState(state)) throw new Error("Unexpected realm data");
+  return state;
+}
+
+export function validState(s: any): s is State {
+  return typeof s?.realm === "string" && /^g1[0-9a-z]{38}$/.test(s.realm) && Number.isSafeInteger(s.height) && s.height > 0 &&
+    typeof s.paused === "boolean" &&
+    ["totalAssets", "idle", "outstanding", "available", "depositors", "profit", "loss", "valueOf1e9Shares"].every(k => Number.isFinite(s.vault?.[k])) &&
+    ["reserveBps", "minCollateral", "withdrawCooldown", "unstakeCooldown", "minTerm", "maxTerm"].every(k => Number.isFinite(s.params?.[k])) &&
+    Array.isArray(s.agents) && s.agents.every((a: Agent) => Number.isSafeInteger(a.id) && typeof a.name === "string" &&
+      typeof a.strategy === "string" && ["AAA", "AA", "A", "BBB", "BB", "B", "C"].includes(a.score?.grade) &&
+      ["total", "returnBps"].every(k => Number.isFinite(a.score[k as keyof Score])) &&
+      [a.cap, a.principal, a.maxDD, a.pool].every(Number.isFinite)) &&
+    Array.isArray(s.events) && s.events.every((e: State["events"][number]) => typeof e.msg === "string" && Number.isSafeInteger(e.h));
+}
+
+export async function fetchHealth(): Promise<number> {
+  const started = performance.now();
+  const res = await fetch(RPC + "/status", { signal: AbortSignal.timeout(8_000), cache: "no-store" });
+  if (!res.ok) throw new Error("Status request failed");
+  const { result } = await res.json();
+  if (result?.node_info?.network !== CHAIN_ID) throw new Error("RPC returned the wrong chain");
+  if (result.sync_info?.catching_up !== false) throw new Error("RPC is catching up");
+  const age = Date.now() - Date.parse(result.sync_info.latest_block_time);
+  if (!Number.isFinite(age) || age > 120_000 || age < -120_000) throw new Error("Block time is stale or the device clock is off");
+  return Math.round(performance.now() - started);
+}
+export async function fetchAgent(id: number): Promise<Agent | null> { return JSON.parse(await qeval(`AgentJSON(${id})`)); }
 export async function fetchAccount(addr: string): Promise<Account> {
   if (!/^g1[0-9a-z]{38}$/.test(addr)) throw new Error("bad address");
-  return JSON.parse(await qeval(`AccountJSON("${addr}")`));
+  const account = JSON.parse(await qeval(`AccountJSON("${addr}")`));
+  if (account?.addr !== addr || !Number.isFinite(account.balance) || !account.vault || !Array.isArray(account.stakes))
+    throw new Error("Unexpected account response");
+  return account;
 }
 
 // ---------------------------------------------------------------------------
@@ -96,6 +130,7 @@ declare global { interface Window { adena?: any } }
 export function hasAdena(): boolean { return typeof window !== "undefined" && !!window.adena; }
 
 export async function connectAdena(): Promise<string> {
+  if (MAINNET) throw new Error("Mainnet is read-only");
   const a = window.adena;
   if (!a) throw new Error("Adena wallet not found");
   await a.AddEstablish("Keel");
@@ -110,15 +145,21 @@ export async function connectAdena(): Promise<string> {
     }
     acc = await a.GetAccount();
   }
+  if (acc?.status !== "success" || acc.data?.chainId !== CHAIN_ID ||
+      !/^g1[0-9a-z]{38}$/.test(acc.data?.address)) throw new Error("Adena is not connected to the Onyx testnet");
   return acc.data.address as string;
 }
 
 export interface TxResult { ok: boolean; hash?: string; message: string }
 
 export async function callRealm(caller: string, func: string, args: string[], gasWanted = 50_000_000): Promise<TxResult> {
+  if (MAINNET) return { ok: false, message: "Mainnet is read-only" };
   const a = window.adena;
   if (!a) return { ok: false, message: "Adena not available" };
   try {
+    const account = await a.GetAccount();
+    if (account?.status !== "success" || account.data?.chainId !== CHAIN_ID || account.data?.address !== caller)
+      return { ok: false, message: "Wallet network or account changed. Reconnect Adena on Onyx before retrying." };
     const res = await a.DoContract({
       messages: [{ type: "/vm.m_call", value: { caller, send: "", pkg_path: REALM, func, args } }],
       gasFee: 300_000, // ugnot (0.3 testnet GNOT)
@@ -127,7 +168,7 @@ export async function callRealm(caller: string, func: string, args: string[], ga
     });
     if (res?.status !== "success") return { ok: false, message: res?.message || res?.data?.message || "Transaction rejected" };
     const d = res.data || {};
-    return { ok: true, hash: d.hash || d.txHash || d.transactionHash, message: "Confirmed" };
+    return { ok: true, hash: d.hash || d.txHash || d.transactionHash, message: "Submitted by Adena" };
   } catch (e: any) {
     return { ok: false, message: e?.message || String(e) };
   }

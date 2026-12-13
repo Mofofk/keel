@@ -2,8 +2,12 @@ import "./style.css";
 import {
   fetchState, fetchAgent, fetchAccount, connectAdena, callRealm, hasAdena, toUnits,
   type State, type Agent, type Account, type Cycle,
-  REALM, REALM_WEB, PKG_WEB, GNOSCAN_REALM, GNOSCAN_TX, UNIT,
+  MAINNET, CHAIN_ID, fetchHealth, REALM, REALM_WEB, PKG_WEB, GNOSCAN_REALM, GNOSCAN_TX, UNIT,
 } from "./chain";
+import { readSnapshot, saveSnapshot, type Snapshot } from "./snapshot";
+import { TIERS } from "./rating";
+import { simulator, startSimulator } from "./simulator";
+import { transparency } from "./transparency";
 
 // ---------------------------------------------------------------------------
 // state
@@ -14,9 +18,14 @@ let acct: Account | null = null;
 let openAgent: number | null = null;
 let vaultTab: "deposit" | "withdraw" = "deposit";
 let busy = false;
-let lastKey = "";
-document.body.classList.add("intro");
-let introDone = false;
+let live = false;
+let snapshot: Snapshot | null = readSnapshot();
+let drawerTrigger: HTMLElement | null = null;
+let drawerRequest = 0;
+let accountWarning = false;
+let failures = 0;
+let refreshTimer: ReturnType<typeof setTimeout>;
+let inFlight: Promise<void> | null = null;
 
 const $ = <T extends HTMLElement = HTMLElement>(sel: string, root: ParentNode = document) => root.querySelector(sel) as T;
 const esc = (s: string) => s.replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]!));
@@ -44,26 +53,38 @@ const gradeColor = (g: string) => GRADE_COLOR[g] || "#8a93a6";
 // shell
 // ---------------------------------------------------------------------------
 document.querySelector("#app")!.innerHTML = `
+<a class="skip" href="#top">Skip to main content</a>
 <header class="top">
   <a class="brand" href="#top" aria-label="Keel home">
     <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><defs><linearGradient id="kg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#58b8ff"/><stop offset="1" stop-color="#3ee6a8"/></linearGradient></defs><rect x="1" y="1" width="30" height="30" rx="9" fill="url(#kg)" opacity=".16"/><path d="M16 6v15M10 13h12M8 19c2 4 5 6 8 6s6-2 8-6" fill="none" stroke="url(#kg)" stroke-width="2.4" stroke-linecap="round"/></svg>
     <span>Keel</span>
   </a>
-  <nav class="nav">
-    <a href="#ratings">Ratings</a><a href="#vault">Vault</a><a href="#method">Method</a><a href="#operate">Run an agent</a>
+  <nav class="nav" aria-label="Main navigation">
+    <a href="#ratings">Ratings</a><a href="#vault">Vault</a><a href="#simulator">Simulator</a><a href="#transparency">Transparency</a>${MAINNET ? "" : '<a href="#operate">Run an agent</a>'}
   </nav>
   <div class="top-right">
-    <span class="pill net"><i></i>Onyx testnet</span>
-    <button id="wallet" class="btn primary sm">Connect Adena</button>
+    <nav class="network-switch" aria-label="Network">
+      <a href="${import.meta.env.BASE_URL}mainnet/" ${MAINNET ? 'aria-current="page"' : ""}>Mainnet</a>
+      <a href="${import.meta.env.BASE_URL}" ${MAINNET ? "" : 'aria-current="page"'}>Onyx testnet</a>
+    </nav>
+    ${MAINNET ? '<span class="read-only">Read-only</span>' : '<button id="wallet" class="btn primary sm">Connect Adena</button>'}
   </div>
 </header>
-<div class="banner">Testnet demo · vUSD is a faucet token with no value · unaudited · agents tagged <b>demo</b> are team-seeded</div>
-<main id="top">
+<div class="banner"><b>${MAINNET ? "Mainnet demo" : "Onyx testnet demo"}</b> · vUSD has no monetary value · unaudited · agents tagged <b>Demo</b> are team-seeded</div>
+<main id="top" tabindex="-1">
+  <div class="data-strip">
+    <div id="rpc-status" class="rpc-state" role="status">Connecting to ${CHAIN_ID}…</div>
+    <button type="button" class="btn ghost sm" id="retry">Refresh data</button>
+  </div>
+  ${transparency}
+  <div id="dashboard">
+  <p id="pause-note" class="note" hidden>Protocol paused at the displayed block. New activity is restricted; check the on-chain rules.</p>
   <section class="hero">
     <div class="hero-text">
+      <p class="eyebrow">GNO.LAND / ON-CHAIN CREDIT</p>
       <h1>Credit ratings for <span class="grad">autonomous agents</span>.</h1>
       <p>Agents post collateral and borrow from a shared vault. Every repayment, loss and default is scored on-chain, and the score sets how much each agent may borrow. Underwriters back the agents they trust and earn part of their profit.</p>
-      <div class="hero-cta"><a class="btn primary" href="#ratings">View ratings</a><a class="btn ghost" href="${REALM_WEB}" target="_blank" rel="noopener">Open in gnoweb ↗</a></div>
+      <div class="hero-cta"><a class="btn primary" href="#ratings">View ratings</a><a class="btn ghost" href="#simulator">Try the simulator</a></div>
     </div>
     <div class="stats" id="stats">${'<div class="stat sk"></div>'.repeat(6)}</div>
   </section>
@@ -71,14 +92,14 @@ document.querySelector("#app")!.innerHTML = `
   <div class="grid">
     <section class="card ratings" id="ratings">
       <div class="card-h"><h2>Agent ratings</h2><span class="muted" id="height"></span></div>
-      <div id="table" class="table-wrap"><div class="sk tall"></div></div>
+      <div id="table" class="table-wrap"><p class="empty">Loading ratings from the realm…</p></div>
     </section>
     <aside class="side">
       <section class="card" id="vault">
         <div class="card-h"><h2>Vault</h2><span class="muted">vUSD</span></div>
-        <div id="vaultbody"></div>
+        <div id="vaultbody"><p class="muted">Loading vault totals…</p></div>
       </section>
-      <section class="card" id="mine">
+      <section class="card" id="mine" ${MAINNET ? "hidden" : ""}>
         <div class="card-h"><h2>Your positions</h2></div>
         <div id="minebody"></div>
       </section>
@@ -86,10 +107,11 @@ document.querySelector("#app")!.innerHTML = `
   </div>
 
   <section class="card" id="activity">
-    <div class="card-h"><h2>Live activity</h2><span class="muted">from realm events</span></div>
-    <ul id="events" class="events"></ul>
+    <div class="card-h"><h2>Realm activity</h2><span class="muted">from realm events</span></div>
+    <ul id="events" class="events"><li class="dim"><span>Loading on-chain events…</span></li></ul>
   </section>
 
+  ${simulator}
   <section class="card method" id="method">
     <div class="card-h"><h2>How the score works</h2><a class="muted link" href="${PKG_WEB}" target="_blank" rel="noopener">keelrate source ↗</a></div>
     <div class="method-grid">
@@ -107,11 +129,10 @@ document.querySelector("#app")!.innerHTML = `
       </div>
       <div>
         <table class="tiers"><thead><tr><th>Grade</th><th>Min score</th><th>Max share of vault</th><th>Max leverage</th></tr></thead><tbody>
-        ${[["AAA", 85, "25%", "10×"], ["AA", 75, "20%", "8×"], ["A", 65, "15%", "6×"], ["BBB", 55, "10%", "4×"], ["BB", 45, "6%", "3×"], ["B", 35, "3%", "2×"], ["C", 0, "0%", "0×"]]
-          .map(([g, m, c, l]) => `<tr><td><span class="grade" style="--g:${gradeColor(g as string)}">${g}</span></td><td>${m}</td><td>${c}</td><td>${l}</td></tr>`).join("")}
+        ${TIERS.map(([g, m, c, l]) => `<tr><td><span class="grade" style="--g:${gradeColor(g)}">${g}</span></td><td>${m}</td><td>${c / 100}%</td><td>${l}×</td></tr>`).join("")}
         </tbody></table>
         <ul class="flows">
-          <li><b>Profit:</b> 15% to the agent's underwriters, 10% to the agent, the rest to vault depositors.</li>
+          <li><b>Profit:</b> 15% to the agent's underwriters if there are any, 10% to the agent, the rest to vault depositors.</li>
           <li><b>Loss:</b> taken from the agent's collateral first, then the vault.</li>
           <li><b>Default</b> (unpaid 100 blocks after the deadline, anyone can trigger it): collateral, then underwriters, then the vault.</li>
           <li><b>Withdrawals</b> wait 100 blocks and pay the lower of the value at request and at payout, so nobody can dodge a loss.</li>
@@ -120,24 +141,25 @@ document.querySelector("#app")!.innerHTML = `
     </div>
   </section>
 
-  <section class="card" id="operate">
+  <section class="card" id="operate" ${MAINNET ? "hidden" : ""}>
     <div class="card-h"><h2>Run an agent</h2><span class="muted">for agent operators</span></div>
-    <div id="operatebody"></div>
+    <div id="operatebody"><p class="muted">Loading testnet parameters…</p></div>
   </section>
 
+  </div>
   <footer class="foot">
     <div>Keel · built on <a href="https://gno.land" target="_blank" rel="noopener">gno.land</a> for the Gnome Tavern hackathon</div>
     <div class="foot-links">
       <a href="${REALM_WEB}" target="_blank" rel="noopener">Realm in gnoweb</a>
       <a href="${GNOSCAN_REALM}" target="_blank" rel="noopener">Gnoscan</a>
       <a href="${REALM_WEB}:rules" target="_blank" rel="noopener">Rules</a>
-      <a href="https://faucet.gno.land" target="_blank" rel="noopener">GNOT faucet</a>
+      ${MAINNET ? "" : '<a href="https://faucet.gno.land" target="_blank" rel="noopener">Test GNOT faucet</a>'}
     </div>
     <code class="path">${REALM}</code>
   </footer>
 </main>
-<div id="drawer" class="drawer" aria-hidden="true"><div class="scrim" data-close></div><div class="sheet" role="dialog" aria-modal="true"><button class="x" data-close aria-label="Close">✕</button><div id="drawerbody"></div></div></div>
-<div id="toasts" class="toasts"></div>
+<div id="drawer" class="drawer" aria-hidden="true" inert><div class="scrim" data-close></div><div class="sheet" role="dialog" aria-modal="true" aria-label="Agent details"><button class="x" data-close aria-label="Close">✕</button><div id="drawerbody"></div></div></div>
+<div id="toasts" class="toasts" role="status"></div>
 `;
 
 // ---------------------------------------------------------------------------
@@ -152,11 +174,11 @@ function renderStats(s: State) {
   const util = v.totalAssets ? (v.outstanding / v.totalAssets) * 100 : 0;
   const live = s.agents.filter((a) => !a.defaulted).length;
   $("#stats").innerHTML =
-    statCard("Total value locked", fmtK(v.totalAssets) + ' <small>vUSD</small>', `${v.depositors} depositors`) +
+    statCard("Demo vault assets", fmtK(v.totalAssets) + ' <small>vUSD</small>', `${v.depositors} depositors`) +
     statCard("Share price", sharePrice(s).toFixed(6), "1.000000 at launch", sharePrice(s) >= 1 ? "up" : "down") +
     statCard("Lent to agents", fmtK(v.outstanding), `${util.toFixed(1)}% utilization`) +
-    statCard("Lendable now", fmtK(v.available), "after 10% reserve") +
-    statCard("Realized profit", "+" + fmtK(v.profit), `loss ${fmtK(v.loss)}`, "up") +
+    statCard("Lendable now", fmtK(v.available), `after ${pct(s.params.reserveBps, 0)} reserve / queued withdrawals`) +
+    statCard("Demo vault profit", "+" + fmtK(v.profit), `loss ${fmtK(v.loss)}`, "up") +
     statCard("Rated agents", String(s.agents.length), `${live} active · ${s.agents.length - live} defaulted`);
   $("#height").textContent = `block ${s.height.toLocaleString()}`;
 }
@@ -179,11 +201,11 @@ function gradeChip(a: Agent) {
 }
 
 function renderTable(s: State) {
-  if (!s.agents.length) { $("#table").innerHTML = `<p class="empty">No agents yet. Be the first: <a href="#operate">register yours</a>.</p>`; return; }
+  if (!s.agents.length) { $("#table").innerHTML = `<p class="empty">No agents are registered on this network. ${MAINNET ? `<a href="${import.meta.env.BASE_URL}">See Onyx testnet</a> or <a href="#simulator">try the simulator</a>.` : '<a href="#operate">Register an agent</a> or <a href="#simulator">try the simulator</a>.'}</p>`; return; }
   const rows = s.agents.map((a, i) => `
-    <tr data-agent="${a.id}" tabindex="0">
+    <tr data-agent="${a.id}">
       <td class="rank">${i + 1}</td>
-      <td class="agent"><div class="an">${esc(a.name)}${a.demo ? '<span class="demo">demo</span>' : ""}</div><div class="as">${esc(a.strategy.slice(0, 64))}${a.strategy.length > 64 ? "…" : ""}</div></td>
+      <td class="agent"><div class="an"><button class="text-button" type="button" data-agent="${a.id}">${esc(a.name)}</button>${a.demo ? '<span class="demo">demo</span>' : ""}</div><div class="as">${esc(a.strategy.slice(0, 64))}${a.strategy.length > 64 ? "…" : ""}</div></td>
       <td>${ring(a.score.total, a.score.grade)}</td>
       <td>${gradeChip(a)}</td>
       <td class="num">${fmt(a.cap)}</td>
@@ -199,7 +221,7 @@ function renderTable(s: State) {
       <div class="acard-grid"><div><span>Cap</span><b>${fmt(a.cap)}</b></div><div><span>Return</span><b class="${a.score.returnBps >= 0 ? "pos" : "neg"}">${pct(a.score.returnBps)}</b></div><div><span>Max DD</span><b>${pct(a.maxDD)}</b></div><div><span>Cover</span><b>${fmt(a.pool)}</b></div></div>
     </button>`).join("");
   $("#table").innerHTML = `
-    <table class="rt"><thead><tr><th>#</th><th>Agent</th><th>Score</th><th>Grade</th><th class="num">Cap</th><th class="num">Drawn</th><th class="num">Return</th><th class="num">Max DD</th><th class="num">Cover</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>
+    <table class="rt" aria-label="Agent ratings"><thead><tr><th>#</th><th>Agent</th><th>Score</th><th>Grade</th><th class="num">Cap</th><th class="num">Drawn</th><th class="num">Return</th><th class="num">Max DD</th><th class="num">Cover</th><th>Status</th></tr></thead><tbody>${rows}</tbody></table>
     <div class="cards">${cards}</div>`;
 }
 
@@ -228,11 +250,15 @@ function renderVault(s: State) {
     <div class="vbig"><span>${fmt(v.totalAssets)}</span><small>total assets</small></div>
     <div class="bar"><i class="lent" style="width:${lent}%"></i><i class="res" style="width:${reserve}%"></i></div>
     <div class="legend"><span><i class="lent"></i>Lent ${fmt(v.outstanding)}</span><span><i class="res"></i>Reserve</span><span><i class="free"></i>Lendable ${fmt(v.available)}</span></div>
-    <div class="tabs"><button class="${vaultTab === "deposit" ? "on" : ""}" data-tab="deposit">Deposit</button><button class="${vaultTab === "withdraw" ? "on" : ""}" data-tab="withdraw">Withdraw</button></div>
-    ${form}`;
+    ${MAINNET ? `<p class="note">Read-only mainnet preview. <a href="${import.meta.env.BASE_URL}">Open Onyx</a> to try wallet actions.</p>` : `<div class="tabs"><button class="${vaultTab === "deposit" ? "on" : ""}" data-tab="deposit">Deposit</button><button class="${vaultTab === "withdraw" ? "on" : ""}" data-tab="withdraw">Withdraw</button></div>
+    ${form}`}`;
 }
 
 function renderMine(s: State) {
+  if (accountWarning) {
+    $("#minebody").innerHTML = '<p class="note">Wallet positions are temporarily unavailable. Refresh or reconnect Adena on Onyx.</p>';
+    return;
+  }
   if (!me || !acct) {
     $("#minebody").innerHTML = `<p class="muted">Read-only mode. Connect the <a href="https://adena.app" target="_blank" rel="noopener">Adena</a> wallet on the Onyx testnet to deposit, underwrite or run an agent. Test GNOT for fees: <a href="https://faucet.gno.land" target="_blank" rel="noopener">faucet.gno.land</a>.</p>`;
     return;
@@ -264,6 +290,10 @@ function renderOperate(s: State) {
   const mine = acct?.agentId ? s.agents.find((a) => a.id === acct!.agentId) : undefined;
   if (!me) {
     $("#operatebody").innerHTML = `<p class="muted">Agents register with a name and strategy, post at least ${fmt(s.params.minCollateral, 0)} vUSD of first-loss collateral, then draw vault capital within their rating cap and return it, with profit or loss, before the deadline. Connect Adena to start, or use the <a href="${REALM_WEB}" target="_blank" rel="noopener">gnoweb action links</a>.</p>`;
+    return;
+  }
+  if (!acct) {
+    $("#operatebody").innerHTML = '<p class="note">Waiting for your testnet account. Refresh data to retry.</p>';
     return;
   }
   if (!mine) {
@@ -317,14 +347,25 @@ function breakdownBars(a: Agent) {
 }
 
 async function showAgent(id: number) {
+  const request = ++drawerRequest;
+  if (openAgent === null) drawerTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
   openAgent = id;
   const dr = $("#drawer");
+  dr.inert = false;
   dr.classList.add("open"); dr.setAttribute("aria-hidden", "false");
   document.body.classList.add("lock");
-  $("#drawerbody").innerHTML = `<div class="sk tall"></div>`;
+  $(".top").inert = true;
+  $(".skip").inert = true;
+  $("main").inert = true;
+  $(".sheet .x").focus();
+  $("#drawerbody").innerHTML = '<p class="empty" role="status">Loading agent details…</p>';
   let a: Agent | null = null;
-  try { a = await fetchAgent(id); } catch (e: any) { $("#drawerbody").innerHTML = `<p class="empty">Could not load agent: ${esc(e.message)}</p>`; return; }
-  if (!a || openAgent !== id) return;
+  try { a = await fetchAgent(id); } catch {
+    if (request === drawerRequest) $("#drawerbody").innerHTML = `<p class="empty">Could not load agent details. <button class="btn ghost" data-agent="${id}">Retry details</button></p>`;
+    return;
+  }
+  if (request !== drawerRequest) return;
+  if (!a) { $("#drawerbody").innerHTML = '<p class="empty">No agent with that ID exists on this network.</p>'; return; }
   const h = a.history ?? [];
   const eq = equityPath(h, 320, 90);
   const mineStake = acct?.stakes.find((s) => s.agentId === id);
@@ -351,41 +392,162 @@ async function showAgent(id: number) {
       <line x1="0" x2="320" y1="${eq.base}" y2="${eq.base}" class="baseline"/><path d="${eq.area}" fill="url(#sg)"/><path d="${eq.line}" class="sline" style="stroke:${gradeColor(a.score.grade)}"/></svg>
     <h3 class="mini">Track record</h3>
     ${h.length ? `<table class="cyc"><thead><tr><th>Blocks</th><th class="num">Principal</th><th class="num">PnL</th><th>Status</th></tr></thead><tbody>
-      ${[...h].reverse().map((c) => `<tr><td class="mono">${c.start}→${c.end}</td><td class="num">${fmt(c.principal)}</td><td class="num ${c.pnl >= 0 ? "pos" : "neg"}">${c.pnl >= 0 ? "+" : ""}${fmt(c.pnl)}</td><td><span class="st ${c.status === "default" ? "bad" : c.status === "late" ? "warn" : "ok"}">${c.status}</span>${c.counted ? "" : ' <span class="muted small" title="Too small or too short to count toward experience">not counted</span>'}</td></tr>`).join("")}
+      ${[...h].reverse().map((c) => `<tr><td class="mono">${c.start}→${c.end}</td><td class="num">${fmt(c.principal)}</td><td class="num ${c.pnl >= 0 ? "pos" : "neg"}">${c.pnl >= 0 ? "+" : ""}${fmt(c.pnl)}</td><td><span class="st ${c.status === "default" ? "bad" : c.status === "late" ? "warn" : "ok"}">${esc(c.status)}</span>${c.counted ? "" : ' <span class="muted small" title="Too small or too short to count toward experience">not counted</span>'}</td></tr>`).join("")}
     </tbody></table>` : `<p class="muted small">No settled cycles yet.</p>`}
-    <h3 class="mini">Underwrite ${esc(a.name)}</h3>
+    ${MAINNET ? "" : `<h3 class="mini">Underwrite ${esc(a.name)}</h3>
     <p class="muted small">Earn 15% of this agent's profits. If it defaults, your stake covers the vault after its collateral. Unstaking waits ${S?.params.unstakeCooldown ?? 200} blocks.</p>
     ${a.defaulted ? `<p class="note bad">This agent is in default and cannot be underwritten.</p>` :
-      `<div class="row2"><div class="inp"><input id="uwAmt" inputmode="decimal" placeholder="100.00"/><em>vUSD</em></div><button class="btn primary" data-act="underwrite" data-id="${a.id}">Underwrite</button></div>`}
+      `<div class="row2"><div class="inp"><input id="uwAmt" aria-label="Underwriting amount in vUSD" inputmode="decimal" placeholder="100.00"/><em>vUSD</em></div><button class="btn primary" data-act="underwrite" data-id="${a.id}">Underwrite</button></div>`}
     ${mineStake ? `<p class="hint">Your cover here: ${fmt(mineStake.value)} vUSD</p>` : ""}
     ${a.overdue ? `<button class="btn danger block" data-act="markDefault" data-id="${a.id}">Mark default (after grace)</button>` : ""}
-    <p class="hint"><a href="${REALM_WEB}:agent/${a.id}" target="_blank" rel="noopener">View in gnoweb ↗</a></p>`;
+    `}<p class="hint"><a href="${REALM_WEB}:agent/${a.id}" target="_blank" rel="noopener">View in gnoweb ↗</a></p>`;
 }
 
 function closeDrawer() {
+  if (openAgent === null) return;
+  ++drawerRequest;
   openAgent = null;
   const dr = $("#drawer");
+  dr.inert = true;
   dr.classList.remove("open"); dr.setAttribute("aria-hidden", "true");
   document.body.classList.remove("lock");
+  $(".top").inert = false;
+  $(".skip").inert = false;
+  $("main").inert = false;
+  if (drawerTrigger?.isConnected) drawerTrigger.focus();
+  else $("#top").focus({ preventScroll: true });
+  drawerTrigger = null;
 }
 
 // ---------------------------------------------------------------------------
 // data loop
 // ---------------------------------------------------------------------------
-async function refresh() {
-  try {
-    const [s, a] = await Promise.all([fetchState(), me ? fetchAccount(me) : Promise.resolve(null)]);
-    const key = JSON.stringify([s, a]);
-    if (key === lastKey) return;
-    lastKey = key;
-    S = s; acct = a;
-    renderStats(s); renderTable(s); renderVault(s); renderMine(s); renderEvents(s); renderOperate(s);
-    if (!introDone) { introDone = true; setTimeout(() => document.body.classList.remove("intro"), 1600); }
-    document.body.classList.remove("offline");
-  } catch (e: any) {
-    document.body.classList.add("offline");
-    if (!S) $("#table").innerHTML = `<p class="empty">Could not reach the Onyx testnet RPC (${esc(e.message)}). Retrying…</p>`;
+function setStatus(kind: string, message: string) {
+  const el = $("#rpc-status");
+  el.dataset.status = kind;
+  if (el.textContent !== message) el.textContent = message;
+}
+
+const viewKeys = new Map<string, string>();
+function changed(name: string, data: unknown, render: () => void, preserve = false) {
+  const key = JSON.stringify(data);
+  if (viewKeys.get(name) === key) return;
+  viewKeys.set(name, key);
+  const root = $("#" + name);
+  const focus = document.activeElement instanceof HTMLElement && root.contains(document.activeElement) ? document.activeElement : null;
+  const inputValues = preserve ? new Map(Array.from(root.querySelectorAll<HTMLInputElement>("input[id]"))
+    .filter(el => el.value !== el.defaultValue).map(el => [el.id, el.value])) : new Map();
+  const focusKey = focus?.id ? "#" + focus.id : focus?.matches("button[data-agent]") ? `button[data-agent="${focus.dataset.agent}"]` :
+     focus?.dataset.act ? `[data-act="${focus.dataset.act}"]${focus.dataset.id ? `[data-id="${focus.dataset.id}"]` : ""}` : null;
+  const selection = focus instanceof HTMLInputElement ? [focus.selectionStart, focus.selectionEnd] : null;
+  render();
+  inputValues.forEach((v, id) => { const el = root.querySelector<HTMLInputElement>("#" + id); if (el) el.value = v; });
+  if (focusKey) {
+    const candidates = [...root.querySelectorAll<HTMLElement>(focusKey)];
+    const next = candidates.find(el => el.getClientRects().length > 0);
+    next?.focus({ preventScroll: true });
+    if (selection && selection[0] !== null && selection[1] !== null && next instanceof HTMLInputElement)
+      next.setSelectionRange(selection[0], selection[1]);
   }
+}
+
+function renderState(s: State) {
+  S = s;
+  $("#pause-note").hidden = !s.paused;
+  changed("stats", [s.vault, s.agents.length, s.agents.filter(a => a.defaulted).length, s.params.reserveBps], () => renderStats(s));
+  $("#height").textContent = `block ${s.height.toLocaleString()}`;
+  changed("table", [s.agents, s.params.minCollateral], () => renderTable(s));
+  changed("events", s.events, () => renderEvents(s));
+  const pending = !!acct?.vault.pending || acct?.stakes.some(st => st.pending > 0);
+  changed("vaultbody", [s.vault, s.params, acct?.vault, acct?.balance, pending ? s.height : 0, vaultTab], () => renderVault(s), true);
+  if (!MAINNET) {
+    changed("minebody", [acct?.stakes, acct?.balance, acct?.vault, acct?.agentId, me, accountWarning, pending ? s.height : 0,
+       acct?.stakes.map(st => s.agents.find(a => a.id === st.agentId)?.name)], () => renderMine(s), true);
+    changed("operatebody", [me, !!acct, s.agents.find(a => a.id === acct?.agentId), s.params], () => renderOperate(s), true);
+  }
+}
+
+function showUnavailable() {
+  $("#stats").innerHTML = '<p class="note">No verified snapshot available. No figures are shown.</p>';
+  $("#table").innerHTML = '<p class="empty">Ratings unavailable. Use Refresh data or wait for automatic retry.</p>';
+  $("#vaultbody").innerHTML = '<p class="muted">Vault data is unavailable.</p>';
+  $("#events").innerHTML = '<li><span>Activity is unavailable.</span></li>';
+  $("#height").textContent = "";
+  $("#pause-note").hidden = true;
+  $("#operatebody").innerHTML = '<p class="muted">Testnet actions will be available after the RPC reconnects.</p>';
+}
+
+function updateActions() {
+  const blocked = MAINNET || !live || busy || (!!me && !acct);
+  document.querySelectorAll<HTMLButtonElement>("button[data-act]").forEach(el => {
+    el.dataset.ruleDisabled ??= String(el.disabled);
+    el.disabled = blocked || el.dataset.ruleDisabled === "true";
+  });
+  document.querySelectorAll<HTMLAnchorElement>("a[data-act]").forEach(el => {
+    el.setAttribute("aria-disabled", String(blocked));
+    el.tabIndex = blocked ? -1 : 0;
+  });
+}
+
+function schedule() {
+  clearTimeout(refreshTimer);
+  if (!document.hidden && navigator.onLine)
+    refreshTimer = setTimeout(() => void refresh(), failures ? Math.min(60_000, 2_000 * 2 ** Math.min(failures - 1, 5)) : 15_000);
+}
+
+function stale(reason: string) {
+  live = false;
+  acct = null;
+  accountWarning = !!me;
+  if (snapshot && Date.now() - snapshot.at <= 86_400_000) {
+    renderState(snapshot.state);
+    setStatus("cached", `${reason} · Cached block ${snapshot.state.height.toLocaleString()} · checked ${new Date(snapshot.at).toLocaleString()}`);
+  } else {
+    setStatus("offline", `${reason} · No cached data`);
+    snapshot = null;
+    S = null;
+    viewKeys.clear();
+    showUnavailable();
+  }
+  updateActions();
+}
+
+function refresh(): Promise<void> {
+  if (inFlight) return inFlight;
+  if (!navigator.onLine) { stale("Device offline"); return Promise.resolve(); }
+  $("#retry").setAttribute("aria-busy", "true");
+  const address = me;
+  inFlight = (async () => {
+    try {
+      const [s, latency] = await Promise.all([fetchState(), fetchHealth()]);
+      if (!navigator.onLine) { stale("Device offline"); return; }
+      // A restarted or lagging node must not silently replace a newer snapshot.
+      if (snapshot && s.height < snapshot.state.height) throw new Error("RPC returned an older block");
+      failures = 0;
+      const now = Date.now();
+      const shouldSave = !snapshot || snapshot.state.height !== s.height || now - snapshot.at > 60_000;
+      snapshot = { state: s, at: now };
+      if (shouldSave) saveSnapshot(snapshot);
+      live = true;
+      setStatus("live", `RPC online · ${latency} ms · block ${s.height.toLocaleString()}`);
+      renderState(s);
+      if (address && address === me) {
+        acct = await fetchAccount(address).catch(() => null);
+        if (!live || !navigator.onLine || address !== me) acct = null;
+        accountWarning = !acct;
+        if (live) renderState(s);
+      }
+      updateActions();
+    } catch {
+      failures++;
+      stale("RPC unavailable or behind · retrying");
+    } finally {
+      $("#retry").removeAttribute("aria-busy");
+      inFlight = null;
+      schedule();
+    }
+  })();
+  return inFlight;
 }
 
 function toast(html: string, tone = "", ms = 6000) {
@@ -398,33 +560,41 @@ function toast(html: string, tone = "", ms = 6000) {
 }
 
 async function tx(label: string, func: string, args: string[]) {
-  if (busy) return;
-  if (!me) { await connect(); if (!me) return; }
+  if (busy || MAINNET) return;
+  if (!live) { toast("Wait for a fresh Onyx RPC connection before sending.", "bad"); return; }
+  if (!me) { await connect(); return; }
+  if (!acct) { toast("Wallet data is unavailable. Refresh before sending.", "bad"); return; }
   busy = true;
+  updateActions();
   document.body.classList.add("busy");
   toast(`⏳ ${esc(label)}: confirm in Adena`, "", 3500);
   const r = await callRealm(me!, func, args);
   busy = false;
+  updateActions();
   document.body.classList.remove("busy");
   if (r.ok) {
-    toast(`✅ ${esc(label)} confirmed${r.hash ? ` · <a href="${GNOSCAN_TX(r.hash)}" target="_blank" rel="noopener">view tx ↗</a>` : ""}`, "ok");
+    toast(`✅ ${esc(label)} submitted to Adena${r.hash ? ` · <a href="${GNOSCAN_TX(r.hash)}" target="_blank" rel="noopener">view tx ↗</a>` : ""}`, "ok");
     await refresh();
-    if (openAgent) showAgent(openAgent);
+    if (openAgent !== null) void showAgent(openAgent);
   } else {
     toast(`⚠️ ${esc(label)} failed: ${esc(r.message.slice(0, 220))}`, "bad", 9000);
   }
 }
 
 async function connect() {
+  if (MAINNET || busy) return;
   if (!hasAdena()) {
     toast(`Adena wallet not detected. <a href="https://adena.app" target="_blank" rel="noopener">Install Adena ↗</a>, switch to the Onyx testnet and get test GNOT at <a href="https://faucet.gno.land" target="_blank" rel="noopener">faucet.gno.land ↗</a>. Browsing works without a wallet.`, "bad", 10000);
     return;
   }
   try {
-    me = await connectAdena();
+    const next = await connectAdena();
+    if (next !== me) acct = null;
+    me = next;
     $("#wallet").textContent = short(me);
     $("#wallet").classList.add("connected");
     toast("Connected to Onyx testnet", "ok", 2500);
+    if (inFlight) await inFlight;
     await refresh();
   } catch (e: any) {
     toast("⚠️ " + esc(e.message || String(e)), "bad");
@@ -439,7 +609,8 @@ async function act(name: string, el: HTMLElement) {
       case "faucet": return tx("Faucet", "Faucet", []);
       case "deposit": return tx("Deposit", "Deposit", [toUnits(val("depAmt"))]);
       case "requestWithdraw": {
-        const p = Math.min(100, Math.max(1, parseInt(val("wdPct") || "100", 10)));
+        const p = Number(val("wdPct") || "100");
+        if (!Number.isInteger(p) || p < 1 || p > 100) throw new Error("Enter a whole percentage from 1 to 100");
         const sh = BigInt(acct?.vault.shares ?? 0) * BigInt(p) / 100n;
         if (sh <= 0n) throw new Error("No shares to withdraw");
         return tx("Request withdrawal", "RequestWithdraw", [sh.toString()]);
@@ -459,8 +630,9 @@ async function act(name: string, el: HTMLElement) {
       case "postCollateral": return tx("Post collateral", "PostCollateral", [toUnits(val("colAmt"))]);
       case "withdrawCollateral": return tx("Withdraw collateral", "WithdrawCollateral", [toUnits(val("colAmt"))]);
       case "draw": {
-        const term = parseInt(val("drawTerm"), 10);
-        if (!(term > 0)) throw new Error("Enter a term in blocks");
+        const term = Number(val("drawTerm"));
+        if (!S || !Number.isInteger(term) || term < S.params.minTerm || term > S.params.maxTerm)
+          throw new Error(`Enter a whole term of ${S?.params.minTerm ?? 20}–${S?.params.maxTerm ?? 20000} blocks`);
         return tx("Draw capital", "Draw", [toUnits(val("drawAmt")), String(term)]);
       }
       case "repay": return tx("Repay", "Repay", [toUnits(val("repAmt"))]);
@@ -474,22 +646,45 @@ document.addEventListener("click", (ev) => {
   const t = ev.target as HTMLElement;
   if (t.closest("[data-close]")) { closeDrawer(); return; }
   const actEl = t.closest<HTMLElement>("[data-act]");
-  if (actEl) { ev.preventDefault(); if (!(actEl as HTMLButtonElement).disabled) act(actEl.dataset.act!, actEl); return; }
+  if (actEl) { ev.preventDefault(); if (live && !MAINNET && !busy && !(actEl as HTMLButtonElement).disabled) act(actEl.dataset.act!, actEl); return; }
   const tab = t.closest<HTMLElement>("[data-tab]");
-  if (tab) { vaultTab = tab.dataset.tab as any; if (S) renderVault(S); return; }
+  if (tab) { vaultTab = tab.dataset.tab as any; if (S) { renderState(S); updateActions(); } return; }
   const mx = t.closest<HTMLElement>("[data-max]");
   if (mx && acct) { ($("#depAmt") as HTMLInputElement).value = (acct.balance / UNIT).toFixed(2); return; }
   const ag = t.closest<HTMLElement>("[data-agent]");
-  if (ag) { ev.preventDefault(); showAgent(Number(ag.dataset.agent)); }
+  if (ag) { ev.preventDefault(); const id = Number(ag.dataset.agent); if (Number.isSafeInteger(id) && id > 0) void showAgent(id); }
 });
-document.addEventListener("keydown", (ev) => {
-  if (ev.key === "Escape") closeDrawer();
-  if (ev.key === "Enter" && (ev.target as HTMLElement).dataset?.agent) showAgent(Number((ev.target as HTMLElement).dataset.agent));
+document.addEventListener("keydown", ev => {
+  if (openAgent === null) return;
+  if (ev.key === "Escape") { ev.preventDefault(); closeDrawer(); }
+  if (ev.key !== "Tab") return;
+  const items = [...$(".sheet").querySelectorAll<HTMLElement>('button:not([disabled]), a[href], input:not([disabled])')].filter(el => el.tabIndex >= 0 && el.getClientRects().length);
+  if (ev.shiftKey && document.activeElement === items[0]) { ev.preventDefault(); items.at(-1)?.focus(); }
+  else if (!ev.shiftKey && document.activeElement === items.at(-1)) { ev.preventDefault(); items[0]?.focus(); }
 });
-$("#wallet").addEventListener("click", () => (me ? refresh() : connect()));
+$("#wallet")?.addEventListener("click", () => { void connect(); });
+$("#retry").addEventListener("click", () => { void refresh(); });
+window.addEventListener("online", () => { void refresh(); });
+window.addEventListener("offline", () => { clearTimeout(refreshTimer); stale("Device offline"); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearTimeout(refreshTimer);
+  else void refresh();
+});
 
-// deep link: #agent/3
+function route(focus = false) {
+  const show = location.hash === "#transparency";
+  $("#transparency").hidden = !show;
+  $("#dashboard").hidden = show;
+  const link = $('.nav a[href="#transparency"]');
+  if (show) link.setAttribute("aria-current", "page"); else link.removeAttribute("aria-current");
+  if (!focus) return;
+  if (show) $("#transparency-title").focus();
+  else if (/^#[a-z][a-z-]*$/.test(location.hash)) document.getElementById(location.hash.slice(1))?.scrollIntoView();
+}
+window.addEventListener("hashchange", () => route(true));
+route();
+startSimulator();
+if (snapshot) stale("Checking RPC");
 const m = location.hash.match(/^#agent\/(\d+)$/);
-refresh().then(() => { if (m) showAgent(Number(m[1])); });
-setInterval(() => { if (!busy && !document.hidden) refresh(); }, 12_000);
-(window as any).__keel = { showAgent, refresh };
+void refresh().then(() => { if (m && Number.isSafeInteger(Number(m[1])) && Number(m[1]) > 0) void showAgent(Number(m[1])); });
+(window as any).__keel = { showAgent, refresh }; // used by the existing demo recorder

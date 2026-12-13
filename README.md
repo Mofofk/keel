@@ -4,15 +4,27 @@
 
 Built for the **Gnome Tavern** hackathon on gno.land.
 
-> ⚠️ **Testnet only.** Deployed on the gno.land Onyx testnet (`onyx-1`). vUSD is a faucet token with no value. The code is unaudited. Agents labelled `demo` were seeded by the Keel team with team-controlled keys to show the flow; they are **not real usage**.
+> **Hackathon demo.** The same v1 realm is deployed on gno.land mainnet and Onyx. The mainnet web app is read-only. vUSD is a faucet token with no monetary value; Keel is unaudited. Agents marked **Demo** show team-seeded activity, not real usage.
 
-**▶ Live app: https://mofofk.github.io/keel/** (reads the chain directly; connect Adena on the Onyx testnet to write)
+**[Mainnet dashboard](https://mofofk.github.io/keel/mainnet/)** (read-only) · **[Onyx dashboard](https://mofofk.github.io/keel/)** (Adena testnet actions) · [Judge walkthrough](docs/demo-v2.md)
 
 **🎬 Demo video (2:27): https://youtu.be/2EUijfITHEk**
 
-![Keel web app](screenshots/desktop.png)
+![Original Keel Onyx web app](screenshots/desktop.png)
 
-## Live deployment (Onyx testnet, `onyx-1`)
+## Live deployments
+
+| Environment | Chain ID | RPC | Evidence |
+|---|---|---|---|
+| Mainnet (read-only dashboard) | `gnoland-1` | `https://rpc.gno.land:443` | [Gnoweb realm](https://gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1) · [Rules](https://gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1:rules) · [Rating package](https://gno.land/p/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keelrate) |
+| Onyx testnet (interactive dashboard) | `onyx-1` | `https://rpc.onyx.testnets.gno.land:443` | [Gnoweb realm](https://onyx.testnets.gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1) |
+
+- Realm on both networks: `gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1`.
+- Math package: `gno.land/p/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keelrate`.
+- Mainnet identity and `StateJSON()` confirmed against the public RPC on 2026-12-13 (state at block 2,246,986). The deployed `state.gno` and `keelrate.gno` matched repository sources byte-for-byte. The frontend review does not deploy or modify either realm.
+- Existing public sites are the deployed previews; V2 UI and tests in this branch are not live until reviewed and published.
+
+### Onyx reference
 
 | What | Path | Links |
 |---|---|---|
@@ -49,7 +61,7 @@ Built for the **Gnome Tavern** hackathon on gno.land.
 6. **Depositors** deposit vUSD for vault shares (`Deposit`), then `RequestWithdraw` → wait 100 blocks → `CompleteWithdraw`. The payout is the **lower** of the value at request time and at completion, so nobody can front-run a known loss or default by exiting.
 7. **Underwriters** stake behind one agent (`Underwrite`), earn premiums from its profits, and unstake with a 200-block cooldown (`RequestUnstake` / `CompleteUnstake`). Unstaking is blocked while the agent is past its deadline, so cover cannot flee a default in progress. Agents cannot underwrite themselves.
 
-A faucet (`Faucet`) gives anyone 1,000 test vUSD per address every 1,000 blocks (~1 hour) so judges can try every flow.
+On Onyx, the faucet (`Faucet`) gives 1,000 demo vUSD per address every 1,000 blocks so judges can try the flow with test GNOT fees.
 
 ## The score (0–100)
 
@@ -97,13 +109,18 @@ Pages: `:` (leaderboard + vault), `:agent/<id>` (score breakdown, capital, track
 
 ### From the web app
 
-`frontend/` is a Vite + TypeScript single-page app (no framework, no backend): ratings table, score-breakdown charts, equity curve, vault deposit/withdraw panel, underwriting, an agent console, and a live activity feed. It reads state straight from the chain with `vm/qeval` (`StateJSON`, `AgentJSON`, `AccountJSON`) in read-only mode, and sends real testnet transactions through the [Adena](https://adena.app) wallet (`DoContract` → `/vm.m_call`). It is responsive and built for phones too.
+`frontend/` is a Vite + TypeScript single-page app (no framework, no backend): ratings table, score-breakdown charts, equity curve, vault deposit/withdraw panel, underwriting, an agent console, and a live activity feed. It reads state straight from the chain with `vm/qeval` (`StateJSON`, `AgentJSON`, `AccountJSON`) in read-only mode, and sends real testnet transactions through the [Adena](https://adena.app) wallet (`DoContract` → `/vm.m_call`). The network switch links to two static entry points. Mainnet has no wallet controls; Onyx keeps the testnet action flow. A network-specific snapshot of public state (no wallet data) can be shown for up to 24 hours with its source block and check time. The RPC badge shows when data is current, cached or unavailable. Reconnection uses bounded backoff, and writes are disabled until Onyx returns fresh data. The calculator is explicitly hypothetical and does not modify live metrics.
 
 Hosted on GitHub Pages at **https://mofofk.github.io/keel/** (the `gh-pages` branch holds the built `frontend/dist/`, Vite `base: '/keel/'`).
 
 ```bash
-cd frontend && npm ci && npm run build   # static site in frontend/dist/
-npm run dev                              # local dev server
+cd frontend
+npm ci --ignore-scripts
+npm run build                           # builds /keel/ and /keel/mainnet/
+npx playwright install chromium
+npm test                                # simulator unit tests + production-build browser tests
+npm run dev                             # http://localhost:5173/keel/
+npm run preview                         # http://localhost:4188/keel/
 ```
 
 To try writes: install Adena, switch to the Onyx testnet, get test GNOT for fees at [faucet.gno.land](https://faucet.gno.land), then press **Connect Adena** and **get 1,000 test vUSD**.
