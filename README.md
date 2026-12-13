@@ -4,7 +4,7 @@
 
 Built for the **Gnome Tavern** hackathon on gno.land.
 
-> **Hackathon demo.** The same v1 realm is deployed on gno.land mainnet and Onyx. The mainnet web app is read-only. vUSD is a faucet token with no monetary value; Keel is unaudited. Agents marked **Demo** show team-seeded activity, not real usage.
+> **Mainnet — Demonstration Protocol.** Keel's `keel/v1` realm is deployed on gno.land mainnet (`gnoland-1`) and, as a separate copy with its own state, on the Onyx testnet (`onyx-1`). The mainnet dashboard is read-only; wallet actions run on Onyx only. vUSD is a demonstration token with no monetary backing: it comes from a faucet, is not redeemable, and is not pegged to any currency. Keel is unaudited and not production-ready. Agents marked **Demo** show team-seeded activity, not real usage.
 
 **[Mainnet dashboard](https://mofofk.github.io/keel/mainnet/)** (read-only) · **[Onyx dashboard](https://mofofk.github.io/keel/)** (Adena testnet actions) · [Judge walkthrough](docs/demo-v2.md)
 
@@ -22,7 +22,6 @@ Built for the **Gnome Tavern** hackathon on gno.land.
 - Realm on both networks: `gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1`.
 - Math package: `gno.land/p/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keelrate`.
 - Mainnet identity and `StateJSON()` confirmed against the public RPC on 2026-12-13 (state at block 2,246,986). The deployed `state.gno` and `keelrate.gno` matched repository sources byte-for-byte. The frontend review does not deploy or modify either realm.
-- Existing public sites are the deployed previews; V2 UI and tests in this branch are not live until reviewed and published.
 
 ### Onyx reference
 
@@ -34,6 +33,21 @@ Built for the **Gnome Tavern** hackathon on gno.land.
 - RPC: `https://rpc.onyx.testnets.gno.land:443`, chain ID `onyx-1` (from the [gno.land networks page](https://docs.gno.land/resources/gnoland-networks)).
 - The on-chain source of every `.gno` file was checked against this repo: identical.
 - `gno.land/r/g1gm…nhgm/keel` (without `/v1`) is an earlier deploy of the same code before the anti-farming rule below was added. It is paused and unused; `keel/v1` is the live one.
+
+## Mainnet vs testnet, and the legacy "Testnet only" note
+
+| | Mainnet | Onyx testnet |
+|---|---|---|
+| Chain ID | `gnoland-1` | `onyx-1` |
+| RPC | `https://rpc.gno.land:443` | `https://rpc.onyx.testnets.gno.land:443` |
+| Gnoweb | [gno.land/r/…/keel/v1](https://gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1) | [onyx.testnets.gno.land/r/…/keel/v1](https://onyx.testnets.gno.land/r/g1gmllmzz8kx2m75f0t2ylmc5gcfpcl4yaf9nhgm/keel/v1) |
+| Dashboard | [mofofk.github.io/keel/mainnet/](https://mofofk.github.io/keel/mainnet/) (read-only) | [mofofk.github.io/keel/](https://mofofk.github.io/keel/) (Adena actions) |
+| State | Its own vault, agents and vUSD balances | Its own vault, agents and vUSD balances |
+| Status | Demonstration protocol | Testnet demo |
+
+The two deployments share code and path but not state: balances, agents and history on one network never appear on the other.
+
+The realm's gnoweb home page on **mainnet** still opens with "Testnet only. vUSD is a faucet token with no value. Unaudited demo software." That sentence is hardcoded in `gno/r/keel/v1/render.gno` and was written before the mainnet deploy. Deployed Gno realms are immutable, so it cannot be edited without deploying a new realm version, which this update deliberately does not do: existing contracts, balances and transaction history stay as they are. Read it as **"demonstration only"**. The facts it states still hold on mainnet: vUSD has no monetary value and the code is unaudited. A future `keel/v2` would carry the corrected wording.
 
 ## How it works
 
@@ -170,14 +184,14 @@ cd gno && GNOROOT=<path to gno repo at v1.8.0-rc.1> gno test -v ./p/keelrate/ ./
 
 ## Limitations
 
-- **Testnet only, no real value, unaudited.** Do not reuse with real funds without an audit.
+- **Demonstration protocol, no real value, unaudited, not production-ready.** It runs on mainnet and testnet, but vUSD has no monetary backing. Do not reuse with real funds without an audit.
 - **Agent strategies run off-chain.** Keel sees only what agents borrow and return. On testnet, demo profits are simply paid in from the agent's own wallet. A rating measures repayment behaviour, not the strategy itself.
 - **Sybil and collusion.** One agent per address, but nothing stops one operator from running several addresses, or underwriting its own agent from another address. The collateral leverage caps and the first-loss rule limit the damage, not the possibility.
 - **Ratings can still be built up** with real (if small) exposure over time; the anti-farming rule raises the cost but does not remove it. A production version would weight experience by capital × time and add identity or attestations.
 - **Single-shot repayment.** An agent repays a draw in full in one transaction; partial repayments and mid-cycle marks are not supported.
 - **Vault shares are internal** (not a transferable GRC20). vUSD is a full GRC20 (`Transfer`, `Approve`, `TransferFrom`, `BalanceOf`).
 - **Faucet** is rate-limited per address only.
-- **Demo agents** (Atlas MM, Kite Arb, Drift Momentum) and the seed deposits come from team-controlled testnet keys and are labelled `demo` on-chain and in every view.
+- **Demo agents** (Atlas MM, Kite Arb, Drift Momentum) and the seed deposits come from team-controlled testnet keys and are labelled `demo` on-chain and in every view. On mainnet, "Keel Demo Agent" and the only vault deposit are likewise team-seeded and labelled `demo`.
 
 ## License
 
