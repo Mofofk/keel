@@ -70,7 +70,9 @@ document.querySelector("#app")!.innerHTML = `
     ${MAINNET ? '<span class="read-only">Read-only</span>' : '<button id="wallet" class="btn primary sm">Connect Adena</button>'}
   </div>
 </header>
-<div class="banner"><b>${MAINNET ? "Mainnet demo" : "Onyx testnet demo"}</b> · vUSD has no monetary value · unaudited · agents tagged <b>Demo</b> are team-seeded</div>
+<div class="banner">${MAINNET
+  ? `<b>Mainnet — Demonstration Protocol</b> · gnoland-1 · read-only · vUSD is a demonstration token with no monetary backing · unaudited · <b>Demo</b> agents are team-seeded · <a href="#transparency">About the legacy “Testnet only” note</a>`
+  : `<b>Onyx testnet demo</b> · onyx-1 · vUSD is a demonstration token with no monetary backing · unaudited · agents tagged <b>Demo</b> are team-seeded`}</div>
 <main id="top" tabindex="-1">
   <div class="data-strip">
     <div id="rpc-status" class="rpc-state" role="status">Connecting to ${CHAIN_ID}…</div>
